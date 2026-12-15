@@ -35,9 +35,45 @@ must not exceed 3.5 V. Raspberry Pi GPIOs are also 3.3 V, so **no level shifter 
 * USB-serial adapter instead of the GPIO UART: connect adapter RX to WR-01 TX, adapter TX to WR-01 RX, GND to GND,
   and install with `--serial /dev/ttyUSB0`.
 
-## Install
+## Install (one command)
+
+On the Pi (Raspberry Pi OS or another Debian-based system), run:
 
 ```
+curl -fsSL https://raw.githubusercontent.com/jarrodcorns/weather-station/main/rpi/get.sh | sudo bash
+```
+
+Dashboard on port 80 instead of 8080:
+
+```
+curl -fsSL https://raw.githubusercontent.com/jarrodcorns/weather-station/main/rpi/get.sh | sudo bash -s -- --port 80
+```
+
+`rpi/get.sh`:
+
+1. checks that the system is a Raspberry Pi or Debian-based;
+2. installs `git`, `curl`, `python3`, `python3-venv` and `rsync` with apt (`python3-serial` as a fallback);
+3. clones the repository into `/opt/weather-station`, or updates it if it is already there
+   (re-running the same command updates the station; settings and history are kept);
+4. enables the GPIO UART and turns off the serial login console: with `raspi-config nonint`
+   (`do_serial_cons 1`, `do_serial_hw 0`) when available, and by editing `config.txt` (`enable_uart=1`)
+   and `cmdline.txt` in `/boot/firmware` or `/boot`. The original boot files are saved once as
+   `*.weather-station.bak`. Skipped when you choose a USB serial adapter with `--serial /dev/ttyUSB0`;
+5. looks for the serial device (`/dev/serial0`, `/dev/ttyAMA0`, then USB adapters);
+6. runs `rpi/install.sh`, which installs and starts the `weather-station` service;
+7. prints the dashboard address with the Pi's IP and the default admin password;
+8. says whether a reboot is needed for the UART. It asks "Reboot now?" only when run in a terminal;
+   add `--reboot` to reboot automatically, or `--no-reboot` to only print the reminder.
+
+Other options: `--serial /dev/ttyUSB0` (USB-to-TTL adapter), `--ref v1.2.11` (a specific tag instead of `main`),
+`--branch NAME`. Show them with `bash rpi/get.sh --help` after downloading the script.
+
+If the UART settings changed, reboot (`sudo reboot`) before expecting WR-01 data.
+
+## Manual install (fallback)
+
+```
+sudo apt install -y git
 git clone https://github.com/jarrodcorns/weather-station.git
 cd weather-station
 sudo bash rpi/install.sh                 # dashboard on port 8080
@@ -45,14 +81,20 @@ sudo bash rpi/install.sh --port 80       # or on port 80
 sudo bash rpi/install.sh --serial /dev/ttyUSB0
 ```
 
+Or download `weather-station-v1.2.11-raspberry-pi-install.zip` from the
+[Releases](https://github.com/jarrodcorns/weather-station/releases) page, unzip it and run `sudo bash rpi/install.sh`
+(the zip also contains `rpi/get.sh`).
+
 `install.sh`:
 
 1. installs `python3`, `python3-venv`, `rsync`;
-2. creates the system user `weather` (member of `dialout`) and copies `rpi/` and `web/` to `/opt/weather-station`;
-3. creates `/opt/weather-station/rpi/venv` and installs `pyserial`;
+2. creates the system user `weather` (member of `dialout`) and copies `rpi/` and `web/` to `/opt/weather-station`
+   (skipped if the source is already there);
+3. creates `/opt/weather-station/rpi/venv` and installs `pyserial` (falls back to the system `python3-serial` if a venv cannot be created);
 4. enables the UART (`enable_uart=1`) and disables the serial login console (`raspi-config`, `cmdline.txt`, `serial-getty`);
 5. installs and starts the systemd service `weather-station`.
 
+Running `install.sh` again keeps the port and serial device already configured unless you pass them again.
 Reboot if the installer says the serial settings changed.
 
 Open `http://<pi-ip>:8080/` (or `http://raspberrypi.local:8080/`). Sign in with the default admin password
@@ -64,7 +106,7 @@ Useful commands:
 systemctl status weather-station
 journalctl -u weather-station -f
 sudo systemctl restart weather-station
-sudo bash rpi/uninstall.sh          # keeps history/settings; add --purge to delete them
+sudo bash /opt/weather-station/rpi/uninstall.sh   # keeps history/settings; add --purge to delete them
 ```
 
 Data is stored in `/var/lib/weather-station/`: `settings.json` (mode 600) and `history.sqlite`.
@@ -99,8 +141,8 @@ python3 rpi/weather_station.py --port 8080 --serial /dev/serial0 --data ./rpi-da
 
 ## Not supported (ESP-only) or different
 
-* **OTA firmware update** (`/update`, `/api/ota`): returns "not supported". Update with `git pull` and
-  `sudo systemctl restart weather-station`.
+* **OTA firmware update** (`/update`, `/api/ota`): returns "not supported". Update by re-running the
+  `get.sh` one-liner, or with `git pull` and `sudo bash rpi/install.sh`.
 * **Own Wi-Fi hotspot, captive portal, Wi-Fi scan/join/mode from the dashboard**: the Pi's network is managed by
   Raspberry Pi OS (`nmcli`, `raspi-config`). Those endpoints return "not supported" or an empty scan.
 * **GSM / 4G modem**: not implemented.
