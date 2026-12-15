@@ -2,10 +2,15 @@
 #include "pins.h"
 #include "settings.h"
 #include "gust_ok.h"
+#if defined(ESP8266)
 #include <SoftwareSerial.h>
+static SoftwareSerial ss;
+#else
+#include "platform.h"
+static HardwareSerial& ss = Serial1;   // ESP32: hardware UART1 on any pins (pins.h)
+#endif
 
 WrLive wr;
-static SoftwareSerial ss;
 static char line[400];
 static size_t lineLen = 0;
 static WrSampleCb sampleCb = nullptr;
@@ -23,7 +28,12 @@ static void openPort(uint32_t baud) {
   // 512 byte RX buffer: one JSON report is ~260 bytes.
   // IMPORTANT: pass the ISR (edge) buffer size explicitly. The default is
   // bufCapacity*(2+databits) = 5120 uint32 = 20 KB of heap, which starved the heap in 1.2.0.
+#if defined(ESP8266)
   ss.begin(baud, SWSERIAL_8N1, PIN_WR_RX, PIN_WR_TX, false, 512, 1024);   // 1024 edge slots = 4 KB (was 6 KB)
+#else
+  ss.setRxBufferSize(1024);
+  ss.begin(baud, SERIAL_8N1, PIN_WR_RX, PIN_WR_TX);
+#endif
   wr.baud = baud;
   lineLen = 0;
   Serial.printf("[wr01] serial %lu baud (%s)\n", (unsigned long)baud, modbus ? "modbus" : "text");

@@ -1,7 +1,10 @@
 #include "captive.h"
 #include "settings.h"
+#if defined(ESP8266)
 #include <ESP8266WiFi.h>
+#endif
 #include <WiFiUdp.h>
+#include "platform.h"
 
 static WiFiUDP udp;
 struct Seen { uint32_t ip; uint32_t ms; };
@@ -34,7 +37,7 @@ void captiveLoop() {
   int n = udp.parsePacket();
   if (n <= 0) return;
   uint8_t q[256];
-  if (n > (int)sizeof(q) || n < 17) { udp.flush(); return; }
+  if (n > (int)sizeof(q) || n < 17) { PLAT_UDP_DISCARD(udp); return; }
   udp.read(q, n);
   if (q[2] & 0x80) return;                                    // a response, ignore
   if (((q[4] << 8) | q[5]) != 1 || (q[2] & 0x78)) return;    // exactly one standard query

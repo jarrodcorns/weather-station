@@ -1240,7 +1240,7 @@ async function otaInspect() {
   box.innerHTML = `<div><span class="muted">File</span><br><b>${esc(f.name)}</b></div><div><span class="muted">Size</span><br><b>${fmtKB(f.size)}</b> (${f.size.toLocaleString()} B)</div>` +
     `<div><span class="muted">Fits</span><br><b class="${fits ? 'ok' : 'bad'}">${max ? (fits ? 'yes, ' + fmtKB(max - f.size) + ' spare' : 'NO – ' + fmtKB(f.size - max) + ' too big') : '?'}</b></div>` +
     `<div style="grid-column:1/-1"><span class="muted">MD5</span><br><b class="mono" style="word-break:break-all">${S.otaMd5}</b></div>`;
-  if (!magic) { $('#otaMsg').textContent = 'This is not an ESP8266 firmware image (first byte is not 0xE9).'; $('#otaMsg').className = 'small err'; }
+  if (!magic) { $('#otaMsg').textContent = 'This is not an ' + chipName() + ' firmware image (first byte is not 0xE9).'; $('#otaMsg').className = 'small err'; }
 }
 async function otaUpload() {
   const f = $('#otaFile').files[0]; if (!f) { toast('Choose a .bin file'); return; }
@@ -1250,7 +1250,7 @@ async function otaUpload() {
   if (!S.otaMd5) await otaInspect();
   const max = S.ota ? (fw ? S.ota.max : S.ota.fs) : 0;
   if (max && f.size > max) { toast('File is larger than the free OTA space'); return; }
-  if (fw && S.otaMagic !== 0xE9) { toast('Not an ESP8266 firmware image'); return; }
+  if (fw && S.otaMagic !== 0xE9) { toast('Not an ' + chipName() + ' firmware image'); return; }
   if (!fw && !confirm('Uploading littlefs.bin ERASES the stored 14-day / 2-year history. Settings in EEPROM are kept. Continue?')) return;
   if (!confirm(`Install ${f.name} (${fmtKB(f.size)}, MD5 ${S.otaMd5.slice(0, 8)}…) as ${fw ? 'firmware' : 'filesystem'}?\n\nDo not power off. The station restarts when done.`)) return;
   const msg = $('#otaMsg'), go = $('#otaGo'); go.disabled = true; msg.className = 'small'; msg.textContent = 'Uploading…';
@@ -1906,9 +1906,24 @@ async function wrSend(cmds) { if (!await ensureAuth('Enter the admin password to
   $('#wrOut').textContent = r.replies.map(x => `> ${x.cmd}\n${x.reply.trim() || '(no reply)'}`).join('\n'); } catch (e) { $('#wrOut').textContent = 'Error: ' + (e.message === '401' ? 'admin password required' : e.message); } }
 
 /* ---------------- boot ---------------- */
+/* Board-aware wiring page: ESP32-C3 / C6 firmware reports its board and WR-01 pins in /api/config. */
+function chipName() { return (S.cfg && S.cfg.chip) || 'ESP8266'; }
+function applyBoard() {
+  const C = S.cfg || {}; if (!C.board || C.board === 'esp8266') return;
+  const pg = $('#pg-wiring'); if (!pg || pg.dataset.board === C.board) return; pg.dataset.board = C.board;
+  const sh = s => String(s || '').replace('GPIO', 'G');
+  $$('#lh text').forEach(t => { const m = { D5: sh(C.pinRx), D6: sh(C.pinTx), D7: sh(C.pinAlm) }[t.textContent]; if (m) t.textContent = m; });
+  const map = [['D5 / GPIO14', C.pinRx], ['D6 / GPIO12', C.pinTx], ['D7 / GPIO13', C.pinAlm], ['ALM → D7', 'ALM → ' + C.pinAlm],
+    ['ESP8266 NodeMCU', C.chip + ' board'], ['V+ ← NodeMCU Vin', 'V+ ← 5V pin'], ['V+ ← Vin', 'V+ ← 5V'], ['NodeMCU pin', C.chip + ' pin'],
+    ['CH9102 · ESP8266', 'pins as GPIO numbers'], ['NodeMCU', C.chip], ['ESP-12', C.chip], ['SoftwareSerial RX', 'UART1 RX'], ['Vin (5 V)', '5V'], ['Vin carries USB 5 V', '5V carries USB 5 V'], ['into Vin', 'into 5V']];
+  const walk = n => { if (n.nodeType === 3) { let t = n.nodeValue; for (const [a, b] of map) t = t.split(a).join(b); n.nodeValue = t; } else n.childNodes.forEach(walk); };
+  walk(pg);
+  $$('#pg-wiring svg text').forEach(t => { if (t.textContent === 'Vin') t.textContent = '5V'; });
+  const fc = $('#fwCmd'); if (fc) fc.textContent = fc.textContent.replace('--chip esp8266', '--chip ' + C.board).replace('firmware-gsm.bin', 'firmware-' + C.board + '.bin').replace('write_flash 0x0', 'write_flash 0x10000');
+}
 async function loadCfg() {
   try { S.cfg = await jget('/api/config'); } catch (e) { S.cfg = S.cfg || { units: 'kmh', tzOffsetMin: 120, launchHeading: 245, vaneOffset: 0, dirMin: 113, dirMax: 247, lat: -34.006, lon: 22.7939, siteName: 'Sedgefield', flyMin: 12, flyMax: 30, flyGustMax: 35, flyAvgMin: 20 }; }
-  const C = S.cfg; $('#siteName').textContent = C.siteName || 'Weather station'; $$('.siteN').forEach(e => e.textContent = C.siteName); $('#phSsid').textContent = C.apSsid || 'Sedgefield-Wind';
+  const C = S.cfg; $('#siteName').textContent = C.siteName || 'Weather station'; $$('.siteN').forEach(e => e.textContent = C.siteName); $('#phSsid').textContent = C.apSsid || 'Sedgefield-Wind'; applyBoard();
   $('#navFoot').textContent = `fw ${C.fw || '?'} · ${C.gsmBuild ? 'GSM' : 'Wi-Fi'}`; markUnits();
   if (!localStorage.getItem('accent') && C.accent) applyAccent(C.accent, false); else applyAccent(currentAccentId(), false);
   MapS.tilesKey = ''; if ($('#siteMap')) renderMapTiles();

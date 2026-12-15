@@ -3,10 +3,18 @@
 #include "store.h"
 #include "wr01.h"
 #include "pins.h"
-#include <ESP8266WiFi.h>
+#include "platform.h"
+#if defined(ESP8266)
 #include <ESP8266mDNS.h>
+#endif
 #include "captive.h"
+#if defined(ESP8266)
 #include <WiFiClientSecureBearSSL.h>
+typedef BearSSL::WiFiClientSecure SslClient;
+#else
+#include <WiFiClientSecure.h>
+typedef WiFiClientSecure SslClient;   // mbedTLS on ESP32
+#endif
 #include <memory>
 #include <LittleFS.h>
 #include <ArduinoJson.h>
@@ -45,7 +53,9 @@ static bool apFallback = false;
 static uint32_t staLostAt = 0;     // when STA last went down / boot without a link
 static uint32_t staOkSince = 0;    // when the current STA session became stable
 static bool scanDroppedSta = false;
+#if defined(ESP8266)
 static WiFiEventHandler hDisc, hGotIp;
+#endif
 
 // Exclusive Wi-Fi: own hotspot (AP) runs ONLY while the phone hotspot (STA) has no IP.
 static const uint32_t AP_DEBOUNCE_MS   = 20000UL;   // STA must be down this long before the AP comes back (no flapping on blips)
@@ -57,6 +67,12 @@ static uint32_t radioApplyAt = 0;   // deferred mode apply so the HTTP reply get
 static uint32_t kaLast = 0, kaReplyAt = 0; static uint8_t kaMiss = 0;
 static WiFiUDP kaUdp;
 static bool mdnsUp = false;
+// ESP8266 mDNS must be told when the AP interface comes or goes; the ESP32 responder follows the netifs itself.
+static inline void mdnsApChanged() {
+#if defined(ESP8266)
+  if (mdnsUp) MDNS.notifyAPChange();
+#endif
+}
 
 // ---- RAM disconnect log (newest last) ----
 struct DiscEntry { uint32_t up; uint32_t t; uint16_t reason; int16_t rssi; uint32_t dur; };
@@ -111,11 +127,11 @@ static void apStart(const char* why) {
   // While the AP is up every STA scan/begin hops channels and kicks AP clients, so we drive retries
   // ourselves (slow cadence) instead of the SDK's tight auto-reconnect loop.
   WiFi.setAutoReconnect(false);
-  WiFi.setSleepMode(WIFI_NONE_SLEEP);
+  platWifiNoSleep();
   Serial.printf("[net] AP '%s' at %s ch=%d (%s)%s\n",
                 cfg.apSsid.c_str(), WiFi.softAPIP().toString().c_str(), ch, why, ok ? "" : " FAILED");
   captiveBegin();
-  if (mdnsUp) MDNS.notifyAPChange();
+  mdnsApChanged();
 }
 
 static void apStop(const char* why) {
@@ -128,8 +144,8 @@ static void apStop(const char* why) {
   net.apUp = false;
   net.apClients = 0;
   WiFi.setAutoReconnect(true);   // alone on the radio the SDK's own reconnect is the fastest recovery
-  WiFi.setSleepMode(WIFI_NONE_SLEEP);
-  if (mdnsUp) MDNS.notifyAPChange();
+  platWifiNoSleep();
+  mdnsApChanged();
 }
 
 static void setFallback(bool on, const char* why) {
@@ -428,7 +444,7 @@ static void exclusiveWatch() {
 static void staKeepalive() {
   if (!net.staOk) return;
   int n = kaUdp.parsePacket();
-  while (n > 0) { kaUdp.flush(); kaReplyAt = millis(); kaMiss = 0; n = kaUdp.parsePacket(); }
+  while (n > 0) { PLAT_UDP_DISCARD(kaUdp); kaReplyAt = millis(); kaMiss = 0; n = kaUdp.parsePacket(); }
   if (kaLast && millis() - kaLast < 25000UL) return;
   if (kaLast && kaReplyAt < kaLast) { if (kaMiss < 250) kaMiss++; if (kaMiss == 3) Serial.println("[net] keepalive: gateway silent for 3 probes"); }
   kaLast = millis() ? millis() : 1;
@@ -491,7 +507,7 @@ static WiFiClient wifiCli;
 // TLS client is created ON DEMAND and destroyed after each request. A BearSSL client
 // allocates a ~6.2 KB private stack (StackThunk) as soon as it is constructed, which a
 // static instance would hold for the whole uptime (1.2.0 root cause #2).
-static std::unique_ptr<BearSSL::WiFiClientSecure> sslCli;
+static std::unique_ptr<SslClient> sslCli;
 struct ClientGuard { ~ClientGuard() { sslCli.reset(); } };  // frees TLS memory on every return path
 
 static Client* pickClient(bool tls) {
@@ -499,14 +515,16 @@ static Client* pickClient(bool tls) {
     if (!tls) return &wifiCli;
     // The server's Certificate record is ~3.4 KB (no MFLN), so the RX buffer must be >= 4 KB.
     // 4 KB + 0.5 KB + BearSSL ctx + 6.2 KB stack thunk ~ 14 KB; refuse rather than OOM-crash.
-    if (ESP.getFreeHeap() < 18000 || ESP.getMaxFreeBlockSize() < 7000) {
+    if (ESP.getFreeHeap() < 18000 || platMaxBlock() < 7000) {
       net.wxErr = "low memory";
-      Serial.printf("[net] TLS skipped: heap %u max block %u\n", ESP.getFreeHeap(), ESP.getMaxFreeBlockSize());
+      Serial.printf("[net] TLS skipped: heap %u max block %u\n", ESP.getFreeHeap(), platMaxBlock());
       return nullptr;
     }
-    sslCli.reset(new BearSSL::WiFiClientSecure());
+    sslCli.reset(new SslClient());
     sslCli->setInsecure();
+#if defined(ESP8266)
     sslCli->setBufferSizes(4096, 512);
+#endif
     return sslCli.get();
   }
 #ifdef ENABLE_GSM
@@ -565,7 +583,7 @@ static String wxUrl() {
 static void fetchWeather() {
   net.wxErr = "";
   // A TLS fetch needs ~18 kB free; below that skip at once (no URL, no file, no TLS context) and let the phone supply the forecast.
-  if (net.staOk && (ESP.getFreeHeap() < 18000 || ESP.getMaxFreeBlockSize() < 7000)) { net.wxErr = "low memory"; return; }
+  if (net.staOk && (ESP.getFreeHeap() < 18000 || platMaxBlock() < 7000)) { net.wxErr = "low memory"; return; }
   Url u;
   if (!parseUrl(wxUrl(), u)) { net.wxErr = "bad url"; return; }
   ClientGuard guard;
@@ -741,7 +759,7 @@ void wifiApplyRadio() {
     net.staPhase = STA_OFF; staClearLink(); net.staErr = (m[0] == 'a') ? "AP only" : "";
     staLostAt = 0; staOkSince = 0; staUpAt = 0;
     if (!apUp) apStart("AP only");
-    else { WiFi.mode(WIFI_AP); WiFi.setSleepMode(WIFI_NONE_SLEEP); }
+    else { WiFi.mode(WIFI_AP); platWifiNoSleep(); }
     net.excl = "ap";
     return;
   }
@@ -753,7 +771,7 @@ void wifiApplyRadio() {
   } else {
     staLostAt = millis() ? millis() : 1;
     if (apUp) WiFi.mode(WIFI_AP_STA); else WiFi.mode(WIFI_STA);
-    WiFi.setSleepMode(WIFI_NONE_SLEEP);
+    platWifiNoSleep();
     staStartMs = 0;
     staKick();
   }
@@ -773,13 +791,33 @@ bool wifiModeSet(const String& mode) {
   return true;
 }
 
+#if defined(ESP32)
+static volatile bool pendingDisc = false;
+static volatile uint32_t pendingDiscReason = 0;
+static void staDisc(uint32_t reason) {
+  net.staReconnects++;
+  net.staDiscReason = reason;
+  net.staDiscReasonTxt = String(discReasonTxt(reason)) + " (" + String(reason) + ")";
+  uint32_t dur = staOkSince ? (millis() - staOkSince) / 1000UL : 0;
+  discPush(reason, net.staRssi, dur);
+  staClearLink();
+  staOkSince = 0;
+  staUpAt = 0;
+  if (!staLostAt) staLostAt = millis() ? millis() : 1;
+  if (net.staPhase == STA_OK || net.staPhase == STA_CONNECTING) net.staPhase = STA_WAIT;
+  Serial.printf("[net] STA disconnect reason %u (%s) count=%u after %lus up=%lus heap=%u\n",
+                reason, discReasonTxt(reason), net.staReconnects, (unsigned long)dur, (unsigned long)(millis() / 1000UL), ESP.getFreeHeap());
+}
+#endif
+
 void netBegin() {
   WiFi.persistent(false);
   WiFi.setAutoReconnect(true);
-  WiFi.hostname(cfg.hostname);
-  WiFi.setSleepMode(WIFI_NONE_SLEEP);
-  WiFi.setOutputPower(20.5f);      // max TX power (the default is already high; set explicitly so it never sags)
+  platSetHostname(cfg.hostname);
+  platWifiNoSleep();
+  platWifiMaxTxPower();      // max TX power (the default is already high; set explicitly so it never sags)
 
+#if defined(ESP8266)
   hDisc = WiFi.onStationModeDisconnected([](const WiFiEventStationModeDisconnected& ev) {
     net.staReconnects++;
     net.staDiscReason = ev.reason;
@@ -797,11 +835,18 @@ void netBegin() {
   hGotIp = WiFi.onStationModeGotIP([](const WiFiEventStationModeGotIP& ev) {
     Serial.printf("[net] STA got IP %s\n", ev.ip.toString().c_str());
   });
+#else
+  // Runs in the Wi-Fi event task: only record the reason; netLoop() does the bookkeeping in the loop task.
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) { pendingDiscReason = info.wifi_sta_disconnected.reason; pendingDisc = true; }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    Serial.printf("[net] STA got IP %s\n", IPAddress(info.got_ip.ip_info.ip.addr).toString().c_str());
+  }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
+#endif
 
   if (wantSta()) {
     // Exclusive Wi-Fi: join the phone hotspot first, own hotspot only if that has not worked after the debounce.
     WiFi.mode(WIFI_STA);
-    WiFi.setSleepMode(WIFI_NONE_SLEEP);
+    platWifiNoSleep();
     apUp = false; net.apUp = false;
     staLostAt = millis() ? millis() : 1;
     net.excl = "joining";
@@ -820,7 +865,15 @@ void netBegin() {
     staKick();
     Serial.printf("[net] STA waiting for '%s'\n", cfg.staSsid.c_str());
   }
-  if (MDNS.begin(cfg.hostname)) { MDNS.addService("http", "tcp", 80); mdnsUp = true; }
+#if defined(ESP32)
+  platWifiMaxTxPower();   // ESP32: TX power can only be set once the radio is running
+#endif
+#if defined(ESP8266)
+  if (MDNS.begin(cfg.hostname)) {
+#else
+  if (MDNS.begin(cfg.hostname.c_str())) {
+#endif
+ MDNS.addService("http", "tcp", 80); mdnsUp = true; }
   configTime(0, 0, "pool.ntp.org", "time.google.com");
 #ifdef ENABLE_GSM
   gsmBegin();
@@ -828,8 +881,13 @@ void netBegin() {
 }
 
 void netLoop() {
+#if defined(ESP32)
+  if (pendingDisc) { pendingDisc = false; staDisc(pendingDiscReason); }
+#endif
   if (apUp) captiveLoop();
+#if defined(ESP8266)
   MDNS.update();
+#endif
   if (millis() - lastStaCheck > 500) {
     lastStaCheck = millis();
     staPoll();

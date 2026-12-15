@@ -1,4 +1,4 @@
-// Sedgefield Wind - ESP8266 hotspot dashboard for the Argent Data WR-01 wind/rain interface
+// Sedgefield Wind - ESP8266 / ESP32-C3 / ESP32-C6 hotspot dashboard for the Argent Data WR-01 wind/rain interface
 #include <Arduino.h>
 #include <LittleFS.h>
 #include "pins.h"
@@ -8,24 +8,29 @@
 #include "netsvc.h"
 #include "webapi.h"
 #include "notify.h"
+#include "platform.h"
 
 static void onSample(const WrFrame& f) {
   storeSample(f, wrApplyOffset(f.inst.dir));
-  digitalWrite(PIN_LED, !digitalRead(PIN_LED));  // blink on every WR-01 report
+  ledWrite(!ledRead());  // blink on every WR-01 report
 }
 
 static void heapLog(const char* stage) {
-  Serial.printf("[heap] %-14s free %5u  maxBlock %5u\n", stage, ESP.getFreeHeap(), ESP.getMaxFreeBlockSize());
+  Serial.printf("[heap] %-14s free %5u  maxBlock %5u\n", stage, ESP.getFreeHeap(), platMaxBlock());
 }
 
 void setup() {
   Serial.begin(115200);  // USB serial stays free for logs
   delay(50);
+#if defined(ESP8266)
   Serial.printf("\n\nSedgefield Wind %s\n", FW_VERSION);
+#else
+  Serial.printf("\n\nSedgefield Wind %s (%s)\n", FW_VERSION, PLAT_CHIP);
+#endif
   heapLog("boot");
-  pinMode(PIN_LED, OUTPUT);
+  if (PIN_LED >= 0) pinMode(PIN_LED, OUTPUT);
   pinMode(PIN_FLASH_BTN, INPUT_PULLUP);
-  digitalWrite(PIN_LED, HIGH);
+  ledWrite(!PIN_LED_ON);
   if (!LittleFS.begin()) {
     Serial.println("[fs] mount failed - formatting");
     LittleFS.format();
@@ -43,7 +48,7 @@ void setup() {
   heapLog("netBegin");
   webBegin();
   heapLog("webBegin");
-  Serial.printf("[main] ready, heap %u (max block %u). Join Wi-Fi '%s' and open http://192.168.4.1\n", ESP.getFreeHeap(), ESP.getMaxFreeBlockSize(), cfg.apSsid.c_str());
+  Serial.printf("[main] ready, heap %u (max block %u). Join Wi-Fi '%s' and open http://192.168.4.1\n", ESP.getFreeHeap(), platMaxBlock(), cfg.apSsid.c_str());
 }
 
 // Hold the NodeMCU FLASH button (GPIO0) for 6 s while running -> restore default
@@ -55,11 +60,11 @@ static void checkFactoryButton() {
   if (digitalRead(PIN_FLASH_BTN) == LOW) {
     if (!downSince) downSince = millis();
     uint32_t held = millis() - downSince;
-    digitalWrite(PIN_LED, (millis() / (held > 3000 ? 80 : 300)) % 2);  // blink faster as it nears reset
+    ledWrite((millis() / (held > 3000 ? 80 : 300)) % 2);  // blink faster as it nears reset
     if (held > 6000) {
       Serial.println("[main] FLASH held 6 s: restoring default Wi-Fi + admin password");
       cfg.resetNetwork();
-      for (int i = 0; i < 20; i++) { digitalWrite(PIN_LED, i % 2); delay(50); }
+      for (int i = 0; i < 20; i++) { ledWrite(i % 2); delay(50); }
       ESP.restart();
     }
   } else downSince = 0;

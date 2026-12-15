@@ -5,19 +5,27 @@
 #include "wr01.h"
 #include "netsvc.h"
 #include "pins.h"
+#if defined(ESP8266)
 #include <ESP8266WebServer.h>
 #include <ArduinoOTA.h>
 #include <ESP8266mDNS.h>
 #include <flash_hal.h>
+#else
+#include "platform.h"
+#include <ArduinoOTA.h>
+#endif
 #include "notify.h"
 #include "notify_logic.h"
+#if defined(ESP8266)
 #include <ESP8266WiFi.h>
+#include "platform.h"
+#endif
 #include <LittleFS.h>
 #include <ArduinoJson.h>
 #include "web_assets.h"
 
 static bool aotaUp = false;   // ArduinoOTA started (lazily, see webLoop)
-static ESP8266WebServer srv(80);
+static WebSrv srv(80);
 static bool rebootPending = false;
 static uint32_t rebootAt = 0;
 
@@ -80,7 +88,7 @@ static String sessIssue() {
     if (sess[i].lastMs < oldest) { oldest = sess[i].lastMs; slot = i; }
   }
   char tok[17];
-  for (int i = 0; i < 8; i++) sprintf(tok + i * 2, "%02x", (unsigned)(ESP.random() & 0xFF));
+  for (int i = 0; i < 8; i++) sprintf(tok + i * 2, "%02x", (unsigned)(platRandom() & 0xFF));
   tok[16] = 0;
   memcpy(sess[slot].tok, tok, 17);
   sess[slot].lastMs = now;
@@ -254,7 +262,7 @@ static void ssePush(int only = -1) {
     if (only >= 0 && i != only) continue;
     if (!sse[i]) continue;
     if (!sse[i].connected()) { sse[i] = WiFiClient(); continue; }
-    if (sse[i].availableForWrite() >= (int)out.length()) {
+    if (platAvailForWrite(sse[i]) >= (int)out.length()) {
       sse[i].write(out.c_str(), out.length());
       sseOk[i] = millis();
     } else if (millis() - sseOk[i] > 10000) {  // stuck/slow viewer: free its socket
@@ -292,7 +300,7 @@ static void sseLoop() {
     for (int i = 0; i < SSE_MAX; i++) {
       if (!sse[i]) continue;
       if (!sse[i].connected()) { sse[i] = WiFiClient(); continue; }
-      if (sse[i].availableForWrite() >= 16) sse[i].write(kb, 14);
+      if (platAvailForWrite(sse[i]) >= 16) sse[i].write(kb, 14);
       else if (millis() - sseOk[i] > 10000) { sse[i].stop(); sse[i] = WiFiClient(); }
     }
     sseLast = now;
@@ -402,7 +410,7 @@ static void handleWeatherPost() {
 
 static void handleStorage() {
   if (!authed()) return;
-  FSInfo fi; LittleFS.info(fi);
+  FSInfo fi; platFsInfo(fi);
   JsonDocument d;
   d["total"] = fi.totalBytes; d["used"] = fi.usedBytes;
   d["minuteDays"] = 14; d["hourDays"] = 731;
@@ -413,17 +421,21 @@ static void handleStorage() {
 
 static void handleStatus() {
   if (!authed()) return;
-  FSInfo fi; LittleFS.info(fi);
+  FSInfo fi; platFsInfo(fi);
   JsonDocument d;
-  d["fw"] = FW_VERSION; d["built"] = __DATE__ " " __TIME__;
+  d["fw"] = FW_VERSION;
+#if defined(ESP32)
+  d["chipModel"] = PLAT_CHIP; d["board"] = PLAT_BOARD;
+#endif
+ d["built"] = __DATE__ " " __TIME__;
 #ifdef ENABLE_GSM
   d["gsmBuild"] = true;
 #endif
   extern uint32_t diagLoopMaxMs, diagSlowCount; extern char diagSlowStage[12];
   d["loopMaxMs"] = diagLoopMaxMs; d["slowStage"] = diagSlowStage; d["slowCount"] = diagSlowCount; d["aota"] = aotaUp;
-  d["up"] = millis() / 1000; d["reset"] = ESP.getResetReason();
-  d["heap"] = ESP.getFreeHeap(); d["maxBlock"] = ESP.getMaxFreeBlockSize(); d["frag"] = ESP.getHeapFragmentation();
-  d["chip"] = String(ESP.getChipId(), HEX); d["flash"] = ESP.getFlashChipRealSize(); d["sketch"] = ESP.getSketchSize(); d["sketchFree"] = ESP.getFreeSketchSpace();
+  d["up"] = millis() / 1000; d["reset"] = platResetReason();
+  d["heap"] = ESP.getFreeHeap(); d["maxBlock"] = platMaxBlock(); d["frag"] = platHeapFrag();
+  d["chip"] = platChipId(); d["flash"] = platFlashSize(); d["sketch"] = ESP.getSketchSize(); d["sketchFree"] = ESP.getFreeSketchSpace();
   d["cpu"] = ESP.getCpuFreqMHz();
   d["fsTotal"] = fi.totalBytes; d["fsUsed"] = fi.usedBytes;
   d["apSsid"] = cfg.apSsid; d["apIp"] = WiFi.softAPIP().toString(); d["clients"] = WiFi.softAPgetStationNum(); d["ch"] = WiFi.channel();
@@ -452,7 +464,7 @@ static void handleStatus() {
   d["vaneFault"] = wr.f.hasInst && wr.f.inst.dir == 0;  // manual p.15: 0 = invalid / vane unplugged
   d["alm"] = digitalRead(PIN_WR_ALM) == LOW;
   d["minutesInRam"] = storeMinuteCount();
-  { String rr = ESP.getResetReason(); d["resetInfo"] = (rr == "Exception" || rr.indexOf("Watchdog") >= 0) ? ESP.getResetInfo().substring(0, 160) : String(""); }
+  { String rr = platResetReason(); d["resetInfo"] = (rr == "Exception" || rr.indexOf("Watchdog") >= 0) ? platResetInfo().substring(0, 160) : String(""); }
   storeCapacity(d["hist"].to<JsonObject>());
   String s; serializeJson(d, s); sendJson(s);
 }
@@ -506,7 +518,7 @@ static void handleWifiScan() {
   }
   JsonDocument d;
   d["state"] = st;
-  d["note"] = "ESP8266 is 2.4 GHz only; 5 GHz networks will not appear.";
+  d["note"] = PLAT_CHIP " is 2.4 GHz only; 5 GHz networks will not appear.";
   if (strcmp(st, "done") == 0) wifiScanFill(d["networks"].to<JsonArray>());
   String s; serializeJson(d, s); sendJson(s);
 }
@@ -600,31 +612,33 @@ static void otaUploadChunk() {
     ota.fs = srv.arg("type") == "filesystem" || up.name == "filesystem";
     size_t declared = srv.arg("size").toInt();
     storeFlush();
+#if defined(ESP8266)
     WiFiUDP::stopAll();
+#endif
     bool ok;
     if (ota.fs) {
-      size_t fsSize = ((size_t)FS_end - (size_t)FS_start);
+      size_t fsSize = platFsPartSize();
       if (declared && declared > fsSize) { ota.err = "filesystem image larger than the LittleFS partition"; return; }
       LittleFS.end();
-      ok = Update.begin(fsSize, U_FS);
+      ok = Update.begin(fsSize, PLAT_U_FS);
     } else {
       size_t mx = otaMaxSketch();
       if (declared && declared > mx) { ota.err = "image " + String(declared) + " B is larger than the free OTA space " + String(mx) + " B"; return; }
       ok = Update.begin(mx, U_FLASH);
     }
-    if (!ok) { ota.err = Update.getErrorString(); return; }
+    if (!ok) { ota.err = PLAT_UPDATE_ERR(); return; }
     String md5 = srv.arg("md5");
     if (md5.length() == 32) Update.setMD5(md5.c_str());
     ota.started = true;
     Serial.printf("[ota] upload %s %s (%u B declared, md5 %s)\n", ota.fs ? "filesystem" : "firmware", up.filename.c_str(), (unsigned)declared, md5.length() == 32 ? md5.c_str() : "none");
   } else if (up.status == UPLOAD_FILE_WRITE) {
     if (!ota.started || ota.err.length()) return;
-    if (!ota.fs && ota.got == 0 && up.currentSize && up.buf[0] != 0xE9) { ota.err = "not an ESP8266 firmware image (bad magic byte)"; Update.end(false); ota.started = false; return; }
-    if (Update.write(up.buf, up.currentSize) != up.currentSize) { ota.err = Update.getErrorString(); return; }
+    if (!ota.fs && ota.got == 0 && up.currentSize && up.buf[0] != 0xE9) { ota.err = "not an " PLAT_CHIP " firmware image (bad magic byte)"; Update.end(false); ota.started = false; return; }
+    if (Update.write(up.buf, up.currentSize) != up.currentSize) { ota.err = PLAT_UPDATE_ERR(); return; }
     ota.got += up.currentSize;
   } else if (up.status == UPLOAD_FILE_END) {
     if (!ota.started || ota.err.length()) return;
-    if (!Update.end(true)) ota.err = Update.getErrorString();
+    if (!Update.end(true)) ota.err = PLAT_UPDATE_ERR();
     Serial.printf("[ota] %u B in %lu ms: %s\n", (unsigned)ota.got, (unsigned long)(millis() - ota.t0), ota.err.length() ? ota.err.c_str() : "OK");
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     if (ota.started) Update.end(false);
@@ -647,8 +661,8 @@ static void handleOtaInfo() {
   if (!authed()) return;
   JsonDocument d;
   d["sketch"] = ESP.getSketchSize(); d["free"] = ESP.getFreeSketchSpace(); d["max"] = otaMaxSketch();
-  d["md5"] = ESP.getSketchMD5(); d["flash"] = ESP.getFlashChipRealSize();
-  d["fs"] = (uint32_t)((size_t)FS_end - (size_t)FS_start); d["arduinoOta"] = true; d["host"] = cfg.hostname;
+  d["md5"] = ESP.getSketchMD5(); d["flash"] = platFlashSize();
+  d["fs"] = (uint32_t)platFsPartSize(); d["arduinoOta"] = true; d["host"] = cfg.hostname;
   d["fw"] = FW_VERSION;
   String o; serializeJson(d, o); sendJson(o);
 }
@@ -660,7 +674,7 @@ static void arduinoOtaBegin() {
   ArduinoOTA.setPort(8266);
   if (cfg.adminPass.length()) ArduinoOTA.setPassword(cfg.adminPass.c_str());
   ArduinoOTA.setRebootOnSuccess(true);
-  ArduinoOTA.onStart([] { storeFlush(); if (ArduinoOTA.getCommand() == U_FS) LittleFS.end(); Serial.println("[aota] start"); });
+  ArduinoOTA.onStart([] { storeFlush(); if (ArduinoOTA.getCommand() == PLAT_U_FS) LittleFS.end(); Serial.println("[aota] start"); });
   ArduinoOTA.onError([](ota_error_t e) {
     Serial.printf("[aota] error %u\n", (unsigned)e);
     if (e == OTA_AUTH_ERROR) {
@@ -669,8 +683,14 @@ static void arduinoOtaBegin() {
       else notifyAdmin("fail", "Via ArduinoOTA, " + String(lockout.attemptsLeft(millis())) + " attempts left.");
     }
   });
+#if defined(ESP8266)
   ArduinoOTA.begin(false);   // mDNS is run by netsvc; advertise the OTA service there
   if (MDNS.isRunning()) MDNS.enableArduino(8266, cfg.adminPass.length() > 0);
+#else
+  ArduinoOTA.setMdnsEnabled(false);   // mDNS is run by netsvc; advertise the OTA service there
+  ArduinoOTA.begin();
+  MDNS.enableArduino(8266, cfg.adminPass.length() > 0);
+#endif
   aotaUp = true;
 }
 
@@ -689,8 +709,14 @@ static void handleNotifyStatus() {
 }
 
 void webBegin() {
+#if defined(ESP8266)
   srv.collectHeaders("X-Auth", "Host", "Authorization");
+#else
+  static const char* hdrKeys[] = {"X-Auth", "Host", "Authorization"};
+  srv.collectHeaders(hdrKeys, 3);
+#endif
   // Steal the socket for SSE so the HTTP server does not later parse/close it (half-open / timeout).
+#if defined(ESP8266)
   srv.addHook([](const String& method, const String& url, WiFiClient* client, ESP8266WebServer::ContentTypeFunction) -> ESP8266WebServer::ClientFuture {
     if (url == "/update" && method == "POST") storeFlush();   // pending minute records reach flash before an OTA
     if (url != "/api/stream") return ESP8266WebServer::CLIENT_REQUEST_CAN_CONTINUE;
@@ -717,6 +743,7 @@ void webBegin() {
     captiveMarkSeen(client->remoteIP());
     return ESP8266WebServer::CLIENT_IS_GIVEN;
   });
+#endif
   srv.on("/api/live", HTTP_GET, handleLive);
   srv.on("/api/stream", HTTP_GET, handleStream);  // fallback if the hook is skipped
   // OS connectivity probes (paths are matched whatever the Host header says)
@@ -784,8 +811,8 @@ void webLoop() {
   static bool aotaTried = false;
   if (!aotaTried && millis() > 90000UL && !aotaUp) {
     aotaTried = true;
-    if (ESP.getFreeHeap() >= 17000 && ESP.getMaxFreeBlockSize() >= 12000) arduinoOtaBegin();
-    else Serial.printf("[aota] not started: heap %u max block %u (needs 17000/12000); use the web firmware upload\n", ESP.getFreeHeap(), ESP.getMaxFreeBlockSize());
+    if (ESP.getFreeHeap() >= 17000 && platMaxBlock() >= 12000) arduinoOtaBegin();
+    else Serial.printf("[aota] not started: heap %u max block %u (needs 17000/12000); use the web firmware upload\n", ESP.getFreeHeap(), platMaxBlock());
   }
   srv.handleClient();
   if (aotaUp && !lockout.isLocked(millis())) ArduinoOTA.handle();

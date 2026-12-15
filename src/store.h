@@ -38,9 +38,12 @@ const char* timeSource();
 const Trend& trend();
 const RainStats& rainStats();
 // Stream history to the web server. range in seconds; maxPts buckets; csv or json.
+#if defined(ESP8266)
 #include <ESP8266WebServer.h>
+#endif
+#include "platform.h"
 // maxPts is clamped to [10, 30000]; forceHourly reads the hourly archive even for short spans.
-void storeStreamHistory(ESP8266WebServer& srv, uint32_t from, uint32_t to, int maxPts, bool csv, const String& units,
+void storeStreamHistory(WebSrv& srv, uint32_t from, uint32_t to, int maxPts, bool csv, const String& units,
                         bool forceHourly = false, bool attachment = false);
 void storeClear(bool history, bool rain);
 size_t storeMinuteCount();

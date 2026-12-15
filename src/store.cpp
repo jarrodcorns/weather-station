@@ -4,7 +4,10 @@
 #include "gust_ok.h"
 #include "sample_logic.h"
 #include <LittleFS.h>
+#if defined(ESP8266)
 #include <ESP8266WebServer.h>
+#endif
+#include "platform.h"
 #include <ArduinoJson.h>
 #include <sys/time.h>
 
@@ -304,10 +307,10 @@ static void seedTipsFromRecent() {
 // only approximate when the board starts without time; the reason shows watchdog / exception resets.
 static const char* BOOT_FILE = "/boots.txt";
 static void bootLogAdd() {
-  String rr = ESP.getResetReason();
+  String rr = platResetReason();
   String line = String((uint32_t)nowEpoch()) + "," + rr;
   if (rr == "Exception" || rr.indexOf("Watchdog") >= 0) {
-    String ri = ESP.getResetInfo(); int e = ri.indexOf(" epc1:"); if (e > 0) ri = ri.substring(0, e);
+    String ri = platResetInfo(); int e = ri.indexOf(" epc1:"); if (e > 0) ri = ri.substring(0, e);
     ri.replace(",", ";"); line += " (" + ri.substring(0, 60) + ")";
   }
   String keep;
@@ -696,7 +699,7 @@ static float conv(float ms, const String& u) {
   return ms * 3.6f;
 }
 
-void storeStreamHistory(ESP8266WebServer& srv, uint32_t from, uint32_t to, int maxPts, bool csv, const String& units,
+void storeStreamHistory(WebSrv& srv, uint32_t from, uint32_t to, int maxPts, bool csv, const String& units,
                         bool forceHourly, bool attachment) {
   if (to <= from) to = from + 3600;
   uint32_t span = to - from;

@@ -2,6 +2,10 @@
 #include <LittleFS.h>
 #include <ArduinoJson.h>
 #include <EEPROM.h>
+#if defined(ESP32)
+#include "platform.h"
+#include "pins.h"
+#endif
 #if __has_include("default_sta.h")
 #include "default_sta.h"   // your own pre-set network (not in git)
 #else
@@ -200,6 +204,11 @@ void Settings::toJson(String& out, bool includeSecrets, bool admin) {
   d["cfgVer"] = 4;
   if (admin) d["tgSet"] = tgToken.length() > 0;
   d["fw"] = FW_VERSION;
+#if defined(ESP32)
+  // board info for the dashboard (wiring page / firmware checks); absent = ESP8266 NodeMCU
+  d["board"] = PLAT_BOARD; d["chip"] = PLAT_CHIP;
+  d["pinRx"] = PIN_LABEL_RX; d["pinTx"] = PIN_LABEL_TX; d["pinAlm"] = PIN_LABEL_ALM;
+#endif
 #ifdef ENABLE_GSM
   d["gsmBuild"] = true;
 #else

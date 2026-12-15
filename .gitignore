@@ -26,3 +26,6 @@ release-*-backup/
 .vscode/
 .idea/
 .DS_Store
+
+# Prebuilt binaries for GitHub releases (not committed)
+release-assets/
