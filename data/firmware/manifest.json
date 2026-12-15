@@ -1,0 +1,23 @@
+{
+  "version": "1.2.11",
+  "files": [
+    {
+      "name": "firmware-gsm.bin",
+      "path": "/firmware/firmware-gsm.bin",
+      "label": "Wi-Fi + GSM (A7670E / SIM7600)",
+      "note": "Flash this after wiring the LTE modem. OTA via /update is the easiest path.",
+      "size": 774464,
+      "sha256": "4e3bd098428c4a2e0c4971545bead37384072a3223d93f7c466a9a41c16444ef",
+      "onDevice": true
+    },
+    {
+      "name": "firmware-wifi.bin",
+      "path": "/firmware/firmware-wifi.bin",
+      "label": "Wi-Fi only",
+      "note": "Not stored on the station: 14 days of history already uses ~600 KB of the 2 MB filesystem, so only the GSM image (~560 KB) is kept here. Flash from a PC with the copy in release/, or pio run -e nodemcu.",
+      "size": 762160,
+      "sha256": "107aab33fb46e2b09122cc693a8ed2b814802a5b1ae774af5cfc16a448bcb7ef",
+      "onDevice": false
+    }
+  ]
+}

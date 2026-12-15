@@ -1,0 +1,4 @@
+107aab33fb46e2b09122cc693a8ed2b814802a5b1ae774af5cfc16a448bcb7ef  firmware-wifi.bin
+4e3bd098428c4a2e0c4971545bead37384072a3223d93f7c466a9a41c16444ef  firmware-gsm.bin
+ac098c46be7d1b868262ae53cc05c7553fb263993e7459f54b6d9dabaef9ef8c  full-flash-fresh-install-wifi-4MB.bin
+72cd6b439b4a6413588eadec6661b41b3604fc2dc71d0688e423b3d0097df42d  full-flash-fresh-install-gsm-4MB.bin
